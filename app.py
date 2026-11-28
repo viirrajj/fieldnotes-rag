@@ -124,12 +124,6 @@ def lexical_scores(query: str) -> list[float]:
     return [score / maximum for score in scores]
 
 
-def cosine(left: list[float], right: list[float]) -> float:
-    product = sum(a * b for a, b in zip(left, right))
-    magnitude = math.sqrt(sum(a * a for a in left) * sum(b * b for b in right))
-    return product / magnitude if magnitude else 0.0
-
-
 def retrieve(query: str, limit: int = 4) -> list[tuple[Passage, float]]:
     if not passages:
         return []
