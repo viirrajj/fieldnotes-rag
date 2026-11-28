@@ -64,9 +64,12 @@ def embed_texts(texts: list[str]) -> list[list[float]] | None:
     key = os.getenv("OPENAI_API_KEY")
     if not key or not texts:
         return None
-    client = OpenAI(api_key=key)
-    response = client.embeddings.create(model=EMBEDDING_MODEL, input=texts)
-    return [item.embedding for item in response.data]
+    try:
+        client = OpenAI(api_key=key)
+        response = client.embeddings.create(model=EMBEDDING_MODEL, input=texts)
+        return [item.embedding for item in response.data]
+    except Exception:
+        return None
 
 
 def read_doc(path: Path) -> list[Passage]:
