@@ -2,9 +2,9 @@
 
 ## From question to context
 
-The chat service splits each source into overlapping passages. With an embedding key configured, every passage receives a vector from the embedding model. At query time, the question is embedded with the same model and compared to the passage vectors using cosine similarity. The highest scoring passages are sent to the answer model as the only reference material.
+The chat service splits each source into overlapping passages. With an embedding key configured, every passage receives a vector from the embedding model and is upserted into a local persistent Chroma collection with its source metadata. At query time, the question is embedded with the same model and Chroma returns the nearest passages using cosine distance. The highest scoring passages are sent to the answer model as the only reference material.
 
-When embeddings are not configured, the service scores passages with weighted term overlap. This keeps the local demo usable while preserving the retrieval and citation flow.
+When embeddings are not configured or the embedding service is unavailable, the service scores passages with weighted term overlap. This keeps the local demo usable while preserving the retrieval and citation flow.
 
 ## Context selection
 
