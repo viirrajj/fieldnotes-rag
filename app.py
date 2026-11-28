@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator
 
+import chromadb
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -17,6 +18,7 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).parent
 DOCS_DIR = BASE_DIR / "docs"
+VECTOR_DIR = BASE_DIR / "data" / "chroma"
 EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 CHAT_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 app = FastAPI(title="Fieldnotes RAG", version="1.0.0")
@@ -37,6 +39,7 @@ class Question(BaseModel):
 
 
 passages: list[Passage] = []
+vector_collection = None
 
 
 def split_passages(text: str, title: str, filename: str) -> list[Passage]:
@@ -80,7 +83,7 @@ def read_doc(path: Path) -> list[Passage]:
 
 @app.on_event("startup")
 def load_library():
-    global passages
+    global passages, vector_collection
     DOCS_DIR.mkdir(exist_ok=True)
     paths = sorted([*DOCS_DIR.glob("*.md"), *DOCS_DIR.glob("*.txt")])
     loaded = [passage for path in paths for passage in read_doc(path)]
@@ -88,6 +91,17 @@ def load_library():
     if vectors:
         for passage, vector in zip(loaded, vectors):
             passage.vector = vector
+        try:
+            client = chromadb.PersistentClient(path=str(VECTOR_DIR))
+            vector_collection = client.get_or_create_collection("fieldnotes", metadata={"hnsw:space": "cosine"})
+            vector_collection.upsert(
+                ids=[passage.id for passage in loaded],
+                documents=[passage.text for passage in loaded],
+                embeddings=vectors,
+                metadatas=[{"title": passage.title, "filename": passage.filename} for passage in loaded],
+            )
+        except Exception:
+            vector_collection = None
     passages = loaded
 
 
@@ -119,11 +133,13 @@ def cosine(left: list[float], right: list[float]) -> float:
 def retrieve(query: str, limit: int = 4) -> list[tuple[Passage, float]]:
     if not passages:
         return []
-    if all(passage.vector is not None for passage in passages) and os.getenv("OPENAI_API_KEY"):
+    if vector_collection is not None and all(passage.vector is not None for passage in passages):
         vectors = embed_texts([query])
-        scores = [cosine(vectors[0], passage.vector or []) for passage in passages] if vectors else lexical_scores(query)
-    else:
-        scores = lexical_scores(query)
+        if vectors:
+            result = vector_collection.query(query_embeddings=vectors, n_results=min(limit, len(passages)), include=["distances"])
+            by_id = {passage.id: passage for passage in passages}
+            return [(by_id[identifier], max(0.0, 1.0 - distance)) for identifier, distance in zip(result["ids"][0], result["distances"][0]) if identifier in by_id]
+    scores = lexical_scores(query)
     ranked = sorted(zip(passages, scores), key=lambda item: item[1], reverse=True)
     return [(passage, score) for passage, score in ranked[:limit]]
 
@@ -144,7 +160,7 @@ def fallback_answer(question: str, sources: list[tuple[Passage, float]]) -> str:
 async def answer_events(question: str) -> AsyncIterator[str]:
     selected = retrieve(question)
     source_rows = [{"number": index, "id": passage.id, "title": passage.title, "filename": passage.filename, "text": passage.text, "score": round(score, 3)} for index, (passage, score) in enumerate(selected, 1)]
-    yield json.dumps({"type": "meta", "mode": "embeddings" if os.getenv("OPENAI_API_KEY") and all(p.vector is not None for p in passages) else "keyword", "sources": source_rows}) + "\n"
+    yield json.dumps({"type": "meta", "mode": "vector" if vector_collection is not None else "keyword", "sources": source_rows}) + "\n"
     context = "\n\n".join(f"[{index}] {passage.title}: {passage.text}" for index, (passage, _) in enumerate(selected, 1))
     key = os.getenv("OPENAI_API_KEY")
     if key and selected:
@@ -180,7 +196,7 @@ def library():
     for passage in passages:
         row = docs.setdefault(passage.filename, {"filename": passage.filename, "title": passage.title, "passages": 0})
         row["passages"] = int(row["passages"]) + 1
-    return {"documents": list(docs.values()), "passage_count": len(passages), "embedding_enabled": bool(os.getenv("OPENAI_API_KEY"))}
+    return {"documents": list(docs.values()), "passage_count": len(passages), "embedding_enabled": vector_collection is not None}
 
 
 @app.post("/api/chat")
@@ -211,5 +227,12 @@ async def add_document(file: UploadFile = File(...)):
     if vectors:
         for passage, vector in zip(added, vectors):
             passage.vector = vector
+        if vector_collection is not None:
+            vector_collection.upsert(
+                ids=[passage.id for passage in added],
+                documents=[passage.text for passage in added],
+                embeddings=vectors,
+                metadatas=[{"title": passage.title, "filename": passage.filename} for passage in added],
+            )
     passages.extend(added)
     return {"filename": name, "passages": len(added)}
